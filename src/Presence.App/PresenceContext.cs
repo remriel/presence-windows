@@ -3,7 +3,7 @@ using Presence.Core;
 
 namespace Presence.App;
 
-internal sealed class PresenceContext : ApplicationContext
+internal sealed partial class PresenceContext : ApplicationContext
 {
     public PresenceEngine Engine { get; }
     public Repository Store { get; }
@@ -15,7 +15,7 @@ internal sealed class PresenceContext : ApplicationContext
     public bool IsScanning => scanning;
     public bool ScanningPaused { get; private set; }
     public bool Stopping { get; private set; }
-    public string NetworkScope => Monitoring ? (demo && Engine.Network == "" ? "demo" : Engine.Network) : "";
+    public string NetworkScope => IsFollower ? linkState?.Scope ?? "" : Monitoring ? (demo && Engine.Network == "" ? "demo" : Engine.Network) : "";
     public CancellationToken Token => cancel.Token;
     public event Action? Changed;
     private readonly CancellationTokenSource cancel = new();
@@ -38,25 +38,26 @@ internal sealed class PresenceContext : ApplicationContext
     private DateTimeOffset lastSaved;
     private readonly List<PresenceEvent> pendingEvents = [];
     private readonly Dictionary<string, Observation> pendingObservations = [];
-    public PresenceContext(string dataDir, bool demoMode, bool hidden)
+    public PresenceContext(string dataDir, bool demoMode, bool hidden, LinkConfig? link = null)
     {
         demo = demoMode;
-        Store = new Repository(System.IO.Path.Combine(dataDir, "presence.db"));
+        linkClient = link?.Role == "client" ? new PresenceLinkClient(link) : null;
+        Store = new Repository(System.IO.Path.Combine(dataDir, IsFollower ? "link-cache" : "", "presence.db"));
         StartupTrace.Mark("database-open");
         var data = Store.Load();
         if (demo) SeedDemo(data);
         Engine = new(data);
         if (!demo) Engine.ResetNetwork();
         ApplyStartup(data.Settings.StartWithWindows);
-        if (!demo) Store.Save(data);
+        if (!demo && !IsFollower) Store.Save(data);
         window = new MainWindow(this); _ = window.Handle;
         alerts = new FloatingAlerts(() => Engine.Data.Settings, () => Screen.FromControl(window).WorkingArea, Activate, action => { if (!Stopping && !window.IsDisposed) window.BeginInvoke(action); });
         StartupTrace.Mark("window-created");
         tray = new NotifyIcon { Text = "Presence · starting", Icon = PresenceIcons.Tray, Visible = true };
         var menu = new ContextMenuStrip(); menu.Items.Add("Open Presence", null, (_, _) => Activate("")); menu.Items.Add("Activity", null, (_, _) => window.ShowActivity());
-        menu.Items.Add("Refresh now", null, async (_, _) => await Scan(true)); menu.Items.Add("Settings", null, (_, _) => window.ShowSettings()); menu.Items.Add(new ToolStripSeparator()); menu.Items.Add("Quit Presence", null, (_, _) => Exit()); tray.ContextMenuStrip = menu;
+        menu.Items.Add("Refresh now", null, async (_, _) => await Scan(true)); if (!IsFollower) menu.Items.Add("Settings", null, (_, _) => window.ShowSettings()); menu.Items.Add(new ToolStripSeparator()); menu.Items.Add("Quit Presence", null, (_, _) => Exit()); tray.ContextMenuStrip = menu;
         tray.DoubleClick += (_, _) => Activate("");
-        timer = new System.Windows.Forms.Timer { Interval = 250 }; timer.Tick += async (_, _) => { timer.Interval = Engine.Data.Settings.ScanIntervalSeconds * 1000; await Scan(); }; timer.Start();
+        timer = new System.Windows.Forms.Timer { Interval = 250 }; timer.Tick += async (_, _) => { timer.Interval = IsFollower ? 4000 : Engine.Data.Settings.ScanIntervalSeconds * 1000; await Scan(); }; timer.Start();
         repaint = new System.Windows.Forms.Timer { Interval = 250 }; repaint.Tick += (_, _) => { if (dirty && !Stopping) { dirty = false; Refresh(); } }; repaint.Start();
         reconnect = new System.Windows.Forms.Timer { Interval = 750 };
         reconnect.Tick += async (_, _) => { reconnect.Stop(); await Scan(true); };
@@ -65,6 +66,7 @@ internal sealed class PresenceContext : ApplicationContext
         System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += NetworkChanged;
         System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged += NetworkAvailabilityChanged;
         StartupTrace.Mark("tray-created; hidden=" + hidden);
+        if (link?.Role == "host") StartLinkHost(link);
         if (!hidden) window.Show();
         StartupTrace.Mark("window-visible=" + window.Visible);
         if (demo) { NetworkLabel = "Preview · fictional devices"; Status = "Preview mode · no network scanning or notifications"; Monitoring = true; Refresh(); }
@@ -97,6 +99,8 @@ internal sealed class PresenceContext : ApplicationContext
     }
     public async Task Scan(bool requested = false)
     {
+        if (IsFollower) { if (!suspended) await PollLink(); return; }
+        if (linkHostConfig is not null) StartLinkHost(linkHostConfig);
         if (ScanningPaused || suspended || demo || Stopping || reconnect.Enabled) return;
         if (scanning) { if (requested) refreshQueued = true; return; }
         scanning = true; dirty = true; var generation = epoch;
@@ -140,7 +144,7 @@ internal sealed class PresenceContext : ApplicationContext
         Monitoring = true; networkDescription = result.Description;
         DefaultNetworkName = NetworkNames.Default(result.Ssid, result.Description);
         UpdateNetworkLabel();
-        Status = result.InitialSweep ? "Learning the network…" : "Monitoring · updated " + now.ToLocalTime().ToString("T");
+        Status = result.InitialSweep ? "Learning the network…" : "Monitoring · updated " + now.ToLocalTime().ToString("T") + linkProblem;
         foreach (var e in events) Notify(e);
         try { Flush(events.Count > 0); }
         catch (Exception ex) when (ex is IOException or Microsoft.Data.Sqlite.SqliteException) { Status = "History save pending · " + ex.Message; }
@@ -196,10 +200,11 @@ internal sealed class PresenceContext : ApplicationContext
     }
     public void SaveNetwork(string scope, string name)
     {
+        if (IsFollower) { SendLinkCommand(new("network", scope, Name: name)); return; }
         if (scope == "" || scope != NetworkScope) throw new InvalidOperationException("The connected network changed. Reopen Networks and try again.");
         ChangeNetworks(() => NetworkNames.Remember(Engine.Data.Networks, scope, name));
     }
-    public void ForgetNetwork(string scope) => ChangeNetworks(() => Engine.Data.Networks.RemoveAll(n => n.Scope == scope));
+    public void ForgetNetwork(string scope) { if (IsFollower) SendLinkCommand(new("forget", NetworkScope, Name: scope)); else ChangeNetworks(() => Engine.Data.Networks.RemoveAll(n => n.Scope == scope)); }
     private void ChangeNetworks(Action change)
     {
         var previous = Engine.Data.Networks.ToList();
@@ -210,6 +215,7 @@ internal sealed class PresenceContext : ApplicationContext
     }
     public void SaveDevice(Device device, string name, DeviceKind kind, string person, bool primary, DeviceCategory? category = null)
     {
+        if (IsFollower) { SendLinkCommand(new("device", device.Network, device.Mac, name, kind, person, primary, category, DeviceEditStamp(device))); return; }
         if (!Engine.Data.Devices.Contains(device)) throw new InvalidOperationException("This device is no longer saved. Close its details and refresh the device list.");
         if (kind == DeviceKind.Person && string.IsNullOrWhiteSpace(person)) throw new ArgumentException("Enter a person's name.");
         if (category is { } value && !Enum.IsDefined(value)) throw new ArgumentOutOfRangeException(nameof(category));
@@ -234,6 +240,7 @@ internal sealed class PresenceContext : ApplicationContext
     }
     public void SetDeviceKinds(IEnumerable<string> macs, DeviceKind kind)
     {
+        if (IsFollower) { SendLinkCommand(new("bulk", NetworkScope, Tracking: kind, Macs: macs.ToArray())); return; }
         if (kind is not (DeviceKind.Ignore or DeviceKind.Known)) throw new ArgumentOutOfRangeException(nameof(kind));
         var selected = macs.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var devices = Engine.Data.Devices.Where(d => d.Network == NetworkScope && selected.Contains(d.Mac)).ToList();
@@ -298,6 +305,7 @@ internal sealed class PresenceContext : ApplicationContext
     private void RestartDiscovery()
     {
         if (Stopping || demo) return;
+        if (IsFollower) { if (!suspended) _ = PollLink(); return; }
         epoch++; scanCancellation?.Cancel(); discovery.Reset(); Engine.ResetNetwork(); Monitoring = false; NetworkLabel = "";
         Status = ScanningPaused ? "Scanning paused · resume when you are ready" : suspended ? "Paused while the computer sleeps" : "Connecting to your network…"; Refresh();
         // Coalesce the address/availability burst while Windows acquires a gateway.
@@ -307,12 +315,12 @@ internal sealed class PresenceContext : ApplicationContext
     public void Exit()
     {
         if (Stopping) return;
-        try { Flush(true); } catch (Exception ex) { MessageBox.Show("Recent history could not be saved. Presence is still running.\n" + ex.Message, "Presence"); return; }
+        try { if (!IsFollower) Flush(true); } catch (Exception ex) { MessageBox.Show("Recent history could not be saved. Presence is still running.\n" + ex.Message, "Presence"); return; }
         Stopping = true; cancel.Cancel(); discovery.Reset(); timer.Stop(); repaint.Stop(); reconnect.Stop(); tray.Visible = false; window.AllowClose = true; window.Close(); ExitThread();
     }
     protected override void Dispose(bool disposing)
     {
-        if (disposing && !resourcesDisposed) { resourcesDisposed = true; Stopping = true; cancel.Cancel(); SystemEvents.PowerModeChanged -= PowerChanged; System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged -= NetworkChanged; System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged -= NetworkAvailabilityChanged; discovery.Dispose(); alerts.Dispose(); timer.Dispose(); repaint.Dispose(); reconnect.Dispose(); tray.Dispose(); window.Dispose(); Store.Dispose(); cancel.Dispose(); }
+        if (disposing && !resourcesDisposed) { resourcesDisposed = true; Stopping = true; cancel.Cancel(); linkHost?.Dispose(); linkClient?.Dispose(); SystemEvents.PowerModeChanged -= PowerChanged; System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged -= NetworkChanged; System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged -= NetworkAvailabilityChanged; discovery.Dispose(); alerts.Dispose(); timer.Dispose(); repaint.Dispose(); reconnect.Dispose(); tray.Dispose(); window.Dispose(); Store.Dispose(); cancel.Dispose(); }
         base.Dispose(disposing);
     }
     private static void SeedDemo(Snapshot data)

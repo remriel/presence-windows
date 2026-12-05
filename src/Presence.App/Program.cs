@@ -21,6 +21,22 @@ internal static class Program
         var demo = args.Contains("--demo") || previewIndex >= 0 || alertPreviewIndex >= 0 || settingsPreviewIndex >= 0;
         var dataDir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Presence" + (demo ? "-Demo" : ""));
         Directory.CreateDirectory(dataDir);
+        var linkCheckIndex = Array.IndexOf(args, "--link-check");
+        if (linkCheckIndex >= 0 && args.Length > linkCheckIndex + 1)
+        {
+            var path = Path.GetFullPath(args[linkCheckIndex + 1]);
+            try
+            {
+                var config = LinkConfig.Read(dataDir);
+                if (config?.Role != "client") throw new InvalidOperationException("A client profile is required.");
+                using var client = new PresenceLinkClient(config);
+                var state = client.Read(CancellationToken.None).GetAwaiter().GetResult();
+                File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(new { Connected = true, state.Protocol, DeviceCount = state.Data.Devices.Count, HistoryCount = state.History.Count, state.Monitoring, state.At }));
+            }
+            catch (Exception ex)
+            { File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(new { Connected = false, Failure = ex.GetType().Name })); Environment.ExitCode = 1; }
+            return;
+        }
         var name = "Presence-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(dataDir)))[..16];
         using var mutex = new Mutex(true, "Local\\" + name, out var first);
         StartupTrace.Mark("primary-instance=" + first);
@@ -41,7 +57,7 @@ internal static class Program
         }
         try
         {
-            context = new PresenceContext(dataDir, demo, args.Contains("--tray") || ToastNotificationManagerCompat.WasCurrentProcessToastActivated());
+            context = new PresenceContext(dataDir, demo, args.Contains("--tray") || ToastNotificationManagerCompat.WasCurrentProcessToastActivated(), demo ? null : LinkConfig.Read(dataDir));
             StartupTrace.Mark("context-created");
             _ = Task.Run(async () =>
             {

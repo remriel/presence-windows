@@ -32,7 +32,9 @@ internal sealed class MainWindow : Form
         heading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); heading.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize)); heading.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         var title = Ui.Label("Presence", s); title.Font = Ui.TitleFont;
         pauseScanning = Ui.Button("\uE769", app.ToggleScanning, s); pauseScanning.Font = new Font("Segoe MDL2 Assets", 12); pauseScanning.MinimumSize = new Size(44, 36);
-        heading.Controls.Add(title, 0, 0); heading.Controls.Add(pauseScanning, 1, 0); heading.Controls.Add(Ui.Button("&Settings", ShowSettings, s), 2, 0); Ui.Add(header, heading);
+        heading.Controls.Add(title, 0, 0);
+        if (!app.IsFollower) { heading.Controls.Add(pauseScanning, 1, 0); heading.Controls.Add(Ui.Button("&Settings", ShowSettings, s), 2, 0); }
+        Ui.Add(header, heading);
         status = Ui.Label("Finding your network…", s); status.Font = Ui.StrongFont; status.Margin = new Padding(0, 0, 0, Ui.Small); Ui.Add(header, status);
         network = Ui.Label("", s, true); Ui.Add(header, network);
         selectDevices = Ui.Button("Select &devices", () => { selecting = !selecting; selected.Clear(); signature = ""; Render(); }, s);
@@ -54,7 +56,7 @@ internal sealed class MainWindow : Form
         var s = app.Engine.Data.Settings;
         pauseScanning.Text = app.ScanningPaused ? "\uE768" : "\uE769";
         pauseScanning.AccessibleName = app.ScanningPaused ? "Resume scanning" : "Pause scanning"; pauseHint.SetToolTip(pauseScanning, pauseScanning.AccessibleName);
-        status.Text = app.ScanningPaused ? "Scanning paused" : app.Monitoring ? (app.IsScanning ? "Scanning your network…" : "Monitoring your network") : "Waiting for your network";
+        status.Text = app.IsFollower ? (app.LinkConnected ? "Connected to Presence host" : "Presence host offline") : app.ScanningPaused ? "Scanning paused" : app.Monitoring ? (app.IsScanning ? "Scanning your network…" : "Monitoring your network") : "Waiting for your network";
         network.Text = string.Join("\n", new[] { app.NetworkLabel, app.Status }.Where(x => x.Length > 0));
         var next = s.Theme + ":" + Ui.Dark(s) + ":" + app.NetworkScope + ":" + app.Monitoring + ":" + string.Join(";", app.Engine.Data.People.Select(p => $"{p.Id}:{p.Name}:{p.State}:{p.ChangedAt:O}")) + ":" + string.Join(";", app.Engine.Data.Devices.Select(d => $"{d.Mac}:{d.Network}:{d.Ip}:{d.DisplayName}:{d.Hostname}:{d.Kind}:{d.Category}:{d.State}:{d.PersonId}:{d.IsPrimary}:{d.ChangedAt:O}"));
         if (next == signature) return;
@@ -90,7 +92,7 @@ internal sealed class MainWindow : Form
         AddSection("Unknown devices", unknown, "No unidentified devices. Newly discovered devices will appear here.", s);
         var ignored = local.Where(d => d.Kind == DeviceKind.Ignore).OrderBy(d => d.DisplayName).Select(d => ("Ignored", d.DisplayName, "Details", d)).ToList();
         AddSection("Ignored devices", ignored, "No ignored devices. Choose Ignore in device details to stop alerts for a device.", s);
-        var recent = Ui.Group("Recent activity", s); var history = app.Store.History(limit: 5);
+        var recent = Ui.Group("Recent activity", s); var history = app.ReadHistory(limit: 5);
         Ui.Add(recent, history.Count == 0 ? Ui.Label("Arrivals and departures will appear here. Your first scan establishes a quiet baseline.", s, true) : Ui.History(history, s, true)); Ui.Add(body.Content, recent);
         body.Content.ResumeLayout(true); body.AutoScrollPosition = new Point(0, scroll);
     }
@@ -270,7 +272,7 @@ internal sealed class DeviceWindow : Form
         var details = Ui.Group("Network information", s); var values = Ui.Fields();
         foreach (var field in new[] { ("MAC address", device.Mac + (Identity.IsPrivateMac(device.Mac) ? " (private)" : ""), true), ("IP address", device.Ip, true), ("Hostname", device.Hostname, true), ("Manufacturer", device.Vendor, false), ("Likely device type", DeviceIdentification.InferType(device.Hostname), false), ("First seen", device.FirstSeen.ToLocalTime().ToString("g"), false), ("Last seen", device.LastSeen.ToLocalTime().ToString("g"), false), ("Presence", Ui.State(device.State), false) }) Ui.Field(values, field.Item1, Ui.Value(field.Item2, field.Item1, s, field.Item3), s);
         Ui.Add(details, values); Ui.Add(details, Ui.Label("Right-click a value to copy it.", s, true)); Ui.Add(body.Content, details);
-        var historySection = Ui.Group("Presence history", s); var history = app.Store.History(device.Mac, device.PersonId, 50);
+        var historySection = Ui.Group("Presence history", s); var history = app.ReadHistory(device.Mac, device.PersonId, 50);
         if (history.Count == 0) Ui.Add(historySection, Ui.Label("No events yet. The initial scan is a quiet baseline; future arrivals and departures appear here.", s, true));
         else { var grid = Ui.History(history, s); grid.Dock = DockStyle.Top; grid.Height = 220; Ui.Add(historySection, grid); }
         Ui.Add(body.Content, historySection);
@@ -291,7 +293,7 @@ internal sealed class ActivityWindow : Form
     public ActivityWindow(PresenceContext app)
     {
         var s = app.Engine.Data.Settings; Ui.Configure(this, "Activity", new Size(720, 560), new Size(560, 400), s);
-        var events = app.Store.History(); var body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(Ui.Page, Ui.Space, Ui.Page, Ui.Space) };
+        var events = app.ReadHistory(); var body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(Ui.Page, Ui.Space, Ui.Page, Ui.Space) };
         if (events.Count == 0) { var empty = Ui.Label("No activity yet. Your first network scan creates a quiet baseline. Future arrivals, departures and new devices will be recorded here.", s, true); empty.AutoSize = false; body.Controls.Add(empty); } else body.Controls.Add(Ui.History(events, s));
         var close = Ui.Button("&Close", Close, s); close.DialogResult = DialogResult.Cancel; CancelButton = close;
         Ui.Shell(this, Ui.Header("Activity", "Recent arrivals, departures and newly discovered devices.", s), body, Ui.Actions(close));
@@ -401,7 +403,7 @@ internal sealed class PresenceTimelineWindow : Form
             if (isRolling)
             {
                 var from = now.AddHours(-rollingRange.Hours);
-                var events = app.Store.TimelineHistory(from, devices.Select(device => device.Mac).ToArray());
+                var events = app.ReadTimeline(from, devices.Select(device => device.Mac).ToArray());
                 var rows = PresenceTimeline.BuildIntervals(devices, events, from, now, TimeSpan.FromMinutes(rollingRange.Minutes));
                 ShowIntervalGrid(rows, s, range, rollingRange.Minutes);
             }
@@ -411,7 +413,7 @@ internal sealed class PresenceTimelineWindow : Form
                 var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, TimeZoneInfo.Local).DateTime);
                 var first = today.AddDays(1 - days);
                 var from = PresenceTimeline.StartOfDay(first);
-                var events = app.Store.TimelineHistory(from, devices.Select(device => device.Mac).ToArray());
+                var events = app.ReadTimeline(from, devices.Select(device => device.Mac).ToArray());
                 var rows = PresenceTimeline.Build(devices, events, from, now);
                 ShowGrid(days, first, rows, s);
             }
