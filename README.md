@@ -44,7 +44,7 @@ Saved device categories with colors in both themes:
 4. To exclude a device from notifications, open its details, set **Track as** to **Ignore**, and save. It remains listed under **Ignored devices** on the current network. Open it there and choose another tracking type to restore normal tracking.
 5. Close the window. Presence keeps running in the system tray. **Start quietly with Windows** is enabled by default; disable it in Settings if desired. Use **Quit Presence** in the tray menu to stop the background process.
 
-Windows 10 x64 version 1809 or later is the minimum target. Current release: **1.11.1**. The refreshed light and dark interface provides direct access to a searchable device inventory. Device details provide category checkboxes, with colors that follow the selected theme. The timeline opens maximized and fits its rows and columns to the available space. The release is unsigned; signing requires an owner's signing certificate. Runtime data is under `%LOCALAPPDATA%\Presence\presence.db`. The portable binary does not carry your device data.
+Windows 10 x64 version 1809 or later is the minimum target. Current release: **1.12.0**. The refreshed light and dark interface provides direct access to a searchable device inventory. Device details provide category checkboxes, with colors that follow the selected theme. The timeline opens maximized and fits its rows and columns to the available space. The release is unsigned; signing requires an owner's signing certificate. Runtime data is under `%LOCALAPPDATA%\Presence\presence.db`. The portable binary does not carry your device data.
 
 ### Manage several devices, pause, or start fresh
 
@@ -55,6 +55,10 @@ The pause icon beside Settings cancels current scanning and stops further scans.
 **Use as this person's primary phone** is unchecked for newly assigned devices. Its text is 20% larger, bold, and highlighted in warm orange/yellow. Saved primary phones remain checked.
 
 **Settings > Reset everything** restores all settings and erases saved networks, devices, names, people, associations, events and observations after confirmation. This cannot be undone. Defaults include starting with Windows, automatic adapter choice, a three-second interval and a 30-second departure grace. Devices on the network are rediscovered with a quiet baseline. Installing a new version does not reset your data; reset runs only when confirmed inside Settings.
+
+## Use two Windows PCs
+
+[Presence Link](docs/Presence-Link.md) lets one Windows PC host your Presence history and another follow it securely over a private connection. It is off by default.
 
 ## How it works
 

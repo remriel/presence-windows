@@ -1,3 +1,9 @@
+# Presence 1.12.0
+
+- Add optional Presence Link: a host with one local database, and a Windows follower with live reporting and shared device and network edits.
+- Reconnect automatically and label stale data when the host is offline. Both existing local profiles are kept; standalone users are unaffected.
+- See [Presence Link setup](https://github.com/remriel/presence-windows/blob/v1.12.0/docs/Presence-Link.md).
+
 # Presence 1.11.1
 
 - Remove the J/S markers and their outlines from timeline cells, keeping the lighter-is-more-presence color scale.
